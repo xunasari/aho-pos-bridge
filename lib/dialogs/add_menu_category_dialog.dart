@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../services/supabase_service.dart';
+import '../services/local_admin_menu_service.dart';
 
 class AddMenuCategoryDialog extends StatefulWidget {
   const AddMenuCategoryDialog({super.key});
@@ -26,21 +26,19 @@ class _AddMenuCategoryDialogState
       loading = true;
     });
 
-    await SupabaseService.client
-        .from('menu_categories')
-        .insert({
-
-      'restaurant_id':
-          'e0a047ae-d547-43e4-a93a-b0274b96916e',
-
-      'name': controller.text.trim(),
-
-      'sort_order': 0,
-
-    });
-
-    if (mounted) {
-      Navigator.pop(context, true);
+    try {
+      await LocalAdminMenuService.addCategory(controller.text.trim());
+      if (mounted) {
+        Navigator.pop(context, true);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        loading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not add category: $error')),
+      );
     }
   }
 

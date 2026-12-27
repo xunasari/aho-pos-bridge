@@ -4,6 +4,7 @@ class PriceSelector extends StatelessWidget {
   final String title;
   final double price;
   final int count;
+  final bool showPrice;
 
   final VoidCallback onAdd;
   final VoidCallback onRemove;
@@ -15,16 +16,18 @@ class PriceSelector extends StatelessWidget {
     required this.count,
     required this.onAdd,
     required this.onRemove,
+    this.showPrice = true,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      padding: const EdgeInsets.all(8),
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.grey.shade300),
-        borderRadius: BorderRadius.circular(8),
+        color: Theme.of(context).colorScheme.surfaceContainerLowest,
+        border: Border.all(color: const Color(0xFFEAE5DF)),
+        borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
         children: [
@@ -32,32 +35,38 @@ class PriceSelector extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                const SizedBox(height: 4),
-                Text(
-                  "${price.toStringAsFixed(0)} IQD",
-                  style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold),
-                ),
+                Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                const SizedBox(height: 2),
+                if (showPrice)
+                  Text(
+                    "${price.toStringAsFixed(0)} IQD",
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
               ],
             ),
           ),
 
-          IconButton(
+          IconButton.filledTonal(
             onPressed: count > 0 ? onRemove : null,
-            icon: const Icon(Icons.remove_circle_outline),
+            icon: const Icon(Icons.remove),
+            tooltip: 'تقليل الكمية',
           ),
 
           SizedBox(
-            width: 35,
+            width: 42,
             child: Center(
               child: Text(
                 count.toString(),
-                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
               ),
             ),
           ),
 
-          IconButton(onPressed: onAdd, icon: const Icon(Icons.add_circle)),
+          IconButton.filled(onPressed: onAdd, icon: const Icon(Icons.add), tooltip: 'إضافة'),
         ],
       ),
     );

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
-import '../models/order_model.dart';
-import '../services/supabase_service.dart';
-import 'menu_screen.dart';
-import '../services/printer_service.dart';
 import 'package:intl/intl.dart';
+
+import '../models/order_model.dart';
+import '../services/local_order_details_service.dart';
+import '../services/printer_service.dart';
+import '../widgets/responsive_content.dart';
+import 'menu_screen.dart';
 
 class OrderDetailsScreen extends StatefulWidget {
   final OrderModel order;
@@ -15,11 +17,79 @@ class OrderDetailsScreen extends StatefulWidget {
 }
 
 class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
+  @override
+  void initState() {
+    super.initState();
+    refreshOrderItemsFromLocalApi();
+  }
 
   String formatIQD(dynamic amount) {
-  final value = (amount as num).toDouble();
-  return NumberFormat('#,###', 'en_US').format(value);
-}
+    final value = (amount as num).toDouble();
+    return NumberFormat('#,###', 'en_US').format(value);
+  }
+
+  String priceTypeLabel(dynamic priceType) {
+    switch (priceType?.toString()) {
+      case 'special':
+        return 'مخصوص';
+      case 'vip':
+        return 'VIP';
+      default:
+        return 'عادي';
+    }
+  }
+
+  List<Map<String, dynamic>> getNewItemsToPrint() {
+    final List<Map<String, dynamic>> result = [];
+
+    for (final item in widget.order.items) {
+      final current = (item["count"] as num?)?.toInt() ?? 0;
+
+      final printed = (item["printedCount"] as num?)?.toInt() ?? 0;
+
+      final difference = current - printed;
+
+      if (difference <= 0) continue;
+
+      result.add({...item, "count": difference});
+    }
+
+    return result;
+  }
+
+  List<Map<String, dynamic>> getPrintDeltas(List<Map<String, dynamic>> items) {
+    final result = <Map<String, dynamic>>[];
+
+    for (final item in items) {
+      final quantity = (item['quantity'] as num?)?.toInt() ?? 0;
+      final printedQuantity = (item['printed_quantity'] as num?)?.toInt() ?? 0;
+      final delta = quantity - printedQuantity;
+
+      if (delta <= 0) continue;
+
+      result.add({
+        'id': item['order_item_id'],
+        'order_item_id': item['order_item_id'],
+        'menuItemId': item['menu_item_id'],
+        'priceType': item['price_type']?.toString() ?? 'normal',
+        'name': item['name']?.toString() ?? '',
+        'category': item['category']?.toString() ?? '',
+        'price': (item['unit_price'] as num?)?.toDouble() ?? 0,
+        'count': delta,
+        'quantity': quantity,
+      });
+    }
+
+    return result;
+  }
+
+  Future<void> acknowledgePrintedItems(String orderId, List<Map<String, dynamic>> items) async {
+    try {
+      await LocalOrderDetailsService.markPrinted(orderId: orderId, items: items);
+    } catch (error) {
+      throw StateError('Ticket printed, but its print state could not be recorded: $error');
+    }
+  }
 
   double get total {
     double t = 0;
@@ -31,75 +101,21 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
     return t;
   }
 
-  Future<Map<String, dynamic>?> loadCurrentOrder() async {
-    final tableData = await SupabaseService.client
-        .from('restaurant_tables')
-        .select('id')
-        .eq('table_number', widget.order.tableNumber)
-        .limit(1);
-
-    final tables = List<Map<String, dynamic>>.from(tableData);
-
-    if (tables.isEmpty) return null;
-
-    final orderData = await SupabaseService.client
-        .from('orders')
-        .select('id, table_id, subtotal, total, created_at')
-        .eq('table_id', tables.first['id'])
-        .eq('status', 'Open')
-        .order('created_at', ascending: false)
-        .limit(1);
-
-    final orders = List<Map<String, dynamic>>.from(orderData);
-
-    if (orders.isEmpty) return null;
-
-    return orders.first;
-  }
-
-  Future<void> refreshOrderItemsFromSupabase() async {
-    final order = await loadCurrentOrder();
+  Future<void> refreshOrderItemsFromLocalApi() async {
+    final order = await LocalOrderDetailsService.loadOpenOrder(widget.order.tableNumber);
 
     if (order == null) return;
 
-    final itemData = await SupabaseService.client
-        .from('order_items')
-        .select('menu_item_id, quantity, unit_price')
-        .eq('order_id', order['id']);
-
-    final orderItems = List<Map<String, dynamic>>.from(itemData);
-    final menuItemIds = orderItems
-        .map((item) => item['menu_item_id'])
-        .where((id) => id != null)
-        .toSet()
-        .toList();
-
-    final menuItemNames = <dynamic, String>{};
-    final menuItemCategories = <dynamic, String>{};
-
-    if (menuItemIds.isNotEmpty) {
-      final menuItemData = await SupabaseService.client
-          .from('menu_items')
-          .select('id, name, menu_categories(name)')
-          .inFilter('id', menuItemIds);
-
-      for (final item in List<Map<String, dynamic>>.from(menuItemData)) {
-        menuItemNames[item['id']] = item['name']?.toString() ?? "";
-
-        menuItemCategories[item['id']] =
-            item['menu_categories']?['name']?.toString() ?? "";
-      }
-    }
-
-    final items = orderItems.map((item) {
+    final items = List<Map<String, dynamic>>.from(order['items'] as List).map((item) {
       return {
-        "name": menuItemNames[item['menu_item_id']] ?? "",
-
-        "price": (item['unit_price'] as num?)?.toDouble() ?? 0,
-
-        "count": (item['quantity'] as num?)?.toInt() ?? 0,
-
-        "category": menuItemCategories[item['menu_item_id']] ?? "",
+        'id': item['id'],
+        'menuItemId': item['menu_item_id'],
+        'priceType': item['price_type']?.toString() ?? 'normal',
+        'name': item['item_name']?.toString() ?? '',
+        'price': (item['unit_price'] as num).toDouble(),
+        'count': (item['quantity'] as num).toInt(),
+        'printedCount': (item['printed_quantity'] as num).toInt(),
+        'category': item['category_name']?.toString() ?? '',
       };
     }).toList();
 
@@ -108,130 +124,35 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
     setState(() {
       widget.order.items = items;
       widget.order.total = total;
+
+      final subtotal = (order['subtotal'] as num).toDouble();
+      final discount = (order['discount'] as num).toDouble();
+      widget.order.discountPercent = subtotal > 0 ? (discount / subtotal) * 100 : 0;
     });
   }
 
-  Future<Map<String, Map<String, dynamic>>> loadMenuItemsByName() async {
-    final names = widget.order.items
-        .map((item) => item["name"]?.toString() ?? "")
-        .where((name) => name.isNotEmpty)
-        .toSet()
-        .toList();
-
-    if (names.isEmpty) return {};
-
-    final data = await SupabaseService.client
-        .from('menu_items')
-        .select('id, name, menu_categories(name)')
-        .inFilter('name', names);
-
-    final result = <String, Map<String, dynamic>>{};
-
-    for (final item in List<Map<String, dynamic>>.from(data)) {
-      result[item['name'].toString()] = item;
-    }
-
-    return result;
-  }
-
-  Future<void> saveChangesToSupabase() async {
-    final order = await loadCurrentOrder();
-
-    if (order == null) return;
-
-    final orderId = order['id'];
-    final menuItemsByName = await loadMenuItemsByName();
-
-    final existingData = await SupabaseService.client
-        .from('order_items')
-        .select('id, menu_item_id')
-        .eq('order_id', orderId);
-
-    final existingItems = List<Map<String, dynamic>>.from(existingData);
-    final currentMenuItemIds = <dynamic>{};
-
-    for (final item in widget.order.items) {
-      final name = item["name"]?.toString() ?? "";
-      final menuItem = menuItemsByName[name];
-
-      if (menuItem == null) continue;
-
-      final menuItemId = menuItem['id'];
-      final count = (item["count"] as num?)?.toInt() ?? 0;
-      final price = (item["price"] as num?)?.toDouble() ?? 0;
-
-      if (count <= 0) continue;
-
-      currentMenuItemIds.add(menuItemId);
-
-      final existingItem = existingItems
-          .cast<Map<String, dynamic>?>()
-          .firstWhere(
-            (row) => row?['menu_item_id'] == menuItemId,
-            orElse: () => null,
-          );
-
-      if (existingItem == null) {
-        await SupabaseService.client.from('order_items').insert({
-          'order_id': orderId,
-          'menu_item_id': menuItemId,
-          'quantity': count,
-          'unit_price': price,
-          'total_price': price * count,
-        });
-      } else {
-        await SupabaseService.client
-            .from('order_items')
-            .update({
-              'quantity': count,
-              'unit_price': price,
-              'total_price': price * count,
-            })
-            .eq('id', existingItem['id']);
-      }
-    }
-
-    for (final item in existingItems) {
-      if (!currentMenuItemIds.contains(item['menu_item_id'])) {
-        await SupabaseService.client
-            .from('order_items')
-            .delete()
-            .eq('id', item['id']);
-      }
-    }
-
-    await SupabaseService.client
-        .from('orders')
-        .update({'subtotal': total, 'total': total})
-        .eq('id', orderId);
+  Future<void> saveChangesToLocalApi() async {
+    await LocalOrderDetailsService.saveChanges(
+      tableNumber: widget.order.tableNumber,
+      items: widget.order.items,
+      discount: widget.order.discountAmount,
+    );
 
     widget.order.total = total;
   }
 
-  Future<void> completeOrderInSupabase() async {
-    final tableData = await SupabaseService.client
-        .from('restaurant_tables')
-        .select('id')
-        .eq('table_number', widget.order.tableNumber)
-        .limit(1);
+  Future<void> completeOrderLocally() {
+    return LocalOrderDetailsService.completeOrder(
+      tableNumber: widget.order.tableNumber,
+      subtotal: total,
+      discount: widget.order.discountAmount,
+      total: widget.order.finalTotal,
+    );
+  }
 
-    final tables = List<Map<String, dynamic>>.from(tableData);
-
-    final order = await loadCurrentOrder();
-
-    if (order != null) {
-      await SupabaseService.client
-          .from('orders')
-          .update({'status': 'Completed', 'subtotal': total, 'total': total})
-          .eq('id', order['id']);
-    }
-
-    if (tables.isNotEmpty) {
-      await SupabaseService.client
-          .from('restaurant_tables')
-          .update({'status': 'empty'})
-          .eq('id', tables.first['id']);
-    }
+  /// Cancels an unserved order. Cancelled orders are not counted as sales.
+  Future<void> cancelOrderLocally() {
+    return LocalOrderDetailsService.cancelOrder(tableNumber: widget.order.tableNumber);
   }
 
   @override
@@ -239,29 +160,54 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
     return Scaffold(
       appBar: AppBar(title: Text("Table ${widget.order.tableNumber}")),
 
-      body: Padding(
-        padding: const EdgeInsets.all(15),
+      body: ResponsiveContent(
+        maxWidth: 1200,
+        padding: const EdgeInsets.all(16),
 
         child: Column(
           children: [
             Expanded(
-              child: ListView.builder(
+              child: ListView.separated(
                 itemCount: widget.order.items.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
 
                 itemBuilder: (context, index) {
                   final item = widget.order.items[index];
 
                   return Card(
                     child: ListTile(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                       title: Text(item["name"]),
 
-                      subtitle: Text(formatIQD(item["price"])),
+                      subtitle: Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).colorScheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                priceTypeLabel(item['priceType']),
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(formatIQD(item["price"])),
+                          ],
+                        ),
+                      ),
 
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
 
                         children: [
-                          IconButton(
+                          IconButton.filledTonal(
                             icon: const Icon(Icons.remove),
                             onPressed: () {
                               setState(() {
@@ -273,9 +219,9 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                                       context: context,
                                       builder: (context) {
                                         return AlertDialog(
-                                          title: const Text("إغلاق الطاولة"),
+                                          title: const Text("إلغاء الطلب"),
                                           content: const Text(
-                                            "لا توجد عناصر متبقية. هل تريد إغلاق هذه الطاولة؟",
+                                            "لم يبقَ أي عنصر. هل تريد إلغاء الطلب؟ لن يُسجَّل أي مبلغ في الحسابات.",
                                           ),
                                           actions: [
                                             TextButton(
@@ -287,7 +233,7 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                                             ElevatedButton(
                                               onPressed: () async {
                                                 try {
-                                                  await completeOrderInSupabase();
+                                                  await cancelOrderLocally();
 
                                                   if (!context.mounted) return;
 
@@ -297,18 +243,16 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                                                 } catch (error) {
                                                   if (!context.mounted) return;
 
-                                                  ScaffoldMessenger.of(
-                                                    context,
-                                                  ).showSnackBar(
+                                                  ScaffoldMessenger.of(context).showSnackBar(
                                                     SnackBar(
                                                       content: Text(
-                                                        "Failed to complete order: $error",
+                                                        "Failed to cancel order: $error",
                                                       ),
                                                     ),
                                                   );
                                                 }
                                               },
-                                              child: const Text("أغلق"),
+                                              child: const Text("إلغاء الطلب"),
                                             ),
                                           ],
                                         );
@@ -322,9 +266,16 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                             },
                           ),
 
-                          Text(item["count"].toString()),
+                          SizedBox(
+                            width: 38,
+                            child: Text(
+                              item["count"].toString(),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                            ),
+                          ),
 
-                          IconButton(
+                          IconButton.filled(
                             icon: const Icon(Icons.add),
                             onPressed: () {
                               setState(() {
@@ -340,9 +291,146 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
               ),
             ),
 
-            Text(
-  "Total: IQD ${formatIQD(total)}",
-              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            Column(
+              children: [
+                Text(
+                  "Total: IQD ${formatIQD(total)}",
+                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                ),
+
+                if (widget.order.discountPercent > 0) ...[
+                  const SizedBox(height: 6),
+
+                  Text(
+                    "Discount: ${widget.order.discountPercent.toStringAsFixed(0)}%",
+                    style: const TextStyle(
+                      color: Colors.green,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+
+                  Text(
+                    "Final Total: IQD ${formatIQD(widget.order.finalTotal)}",
+                    style: const TextStyle(
+                      color: Colors.red,
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+
+            const SizedBox(height: 10),
+
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                icon: const Icon(Icons.discount),
+                label: const Text("خصم"),
+                onPressed: () async {
+                  final result = await showDialog<double>(
+                    context: context,
+                    builder: (context) {
+                      double selected = widget.order.discountPercent;
+
+                      return AlertDialog(
+                        title: const Text("اختر نسبة الخصم"),
+                        content: StatefulBuilder(
+                          builder: (context, setDialogState) {
+                            final discountAmount = total * (selected / 100);
+
+                            final finalTotal = total - discountAmount;
+
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                DropdownButton<double>(
+                                  value: selected,
+                                  isExpanded: true,
+                                  items: List.generate(11, (index) {
+                                    final value = (index * 5).toDouble();
+
+                                    return DropdownMenuItem(
+                                      value: value,
+                                      child: Text("${value.toInt()}%"),
+                                    );
+                                  }),
+                                  onChanged: (value) {
+                                    if (value == null) return;
+
+                                    setDialogState(() {
+                                      selected = value;
+                                    });
+                                  },
+                                ),
+
+                                const SizedBox(height: 25),
+
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text("المجموع"),
+                                    Text("${formatIQD(total)} IQD"),
+                                  ],
+                                ),
+
+                                const SizedBox(height: 8),
+
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text("قيمة الخصم"),
+                                    Text("${formatIQD(discountAmount)} IQD"),
+                                  ],
+                                ),
+
+                                const Divider(),
+
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    const Text(
+                                      "الإجمالي",
+                                      style: TextStyle(fontWeight: FontWeight.bold),
+                                    ),
+                                    Text(
+                                      "${formatIQD(finalTotal)} IQD",
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.red,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text("إلغاء"),
+                          ),
+                          ElevatedButton(
+                            onPressed: () {
+                              Navigator.pop(context, selected);
+                            },
+                            child: const Text("حفظ"),
+                          ),
+                        ],
+                      );
+                    },
+                  );
+
+                  if (result != null) {
+                    setState(() {
+                      widget.order.discountPercent = result;
+                    });
+                  }
+                },
+              ),
             ),
 
             const SizedBox(height: 10),
@@ -364,7 +452,7 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                   );
 
                   if (result == true) {
-                    await refreshOrderItemsFromSupabase();
+                    await refreshOrderItemsFromLocalApi();
                   }
 
                   if (mounted) {
@@ -387,18 +475,55 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
 
                 onPressed: () async {
                   try {
-                    await saveChangesToSupabase();
-                    await refreshOrderItemsFromSupabase();
-
-                    await PrinterService.printKitchenOrder(
-                      tableName: "Table ${widget.order.tableNumber}",
-                      items: widget.order.items,
+                    await saveChangesToLocalApi();
+                    var printData = await LocalOrderDetailsService.loadPrintData(
+                      widget.order.tableNumber,
                     );
 
-                    await PrinterService.printHookahOrder(
-                      tableName: "Table ${widget.order.tableNumber}",
-                      items: widget.order.items,
-                    );
+                    if (printData == null) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text("لا يوجد طلب مفتوح للإرسال")));
+                      return;
+                    }
+
+                    final kitchenItems = getPrintDeltas(
+                      List<Map<String, dynamic>>.from(printData['items'] as List),
+                    ).where((item) => item['category'] != 'Shisha').toList();
+
+                    if (kitchenItems.isNotEmpty) {
+                      await PrinterService.printKitchenOrder(
+                        tableName: "Table ${widget.order.tableNumber}",
+                        items: kitchenItems,
+                      );
+                      await acknowledgePrintedItems(printData['id'].toString(), kitchenItems);
+                    }
+
+                    printData = await LocalOrderDetailsService.loadPrintData(widget.order.tableNumber);
+                    if (printData == null) return;
+
+                    final shishaItems = getPrintDeltas(
+                      List<Map<String, dynamic>>.from(printData['items'] as List),
+                    ).where((item) => item['category'] == 'Shisha').toList();
+
+                    if (shishaItems.isNotEmpty) {
+                      await PrinterService.printHookahOrder(
+                        tableName: "Table ${widget.order.tableNumber}",
+                        items: shishaItems,
+                      );
+                      await acknowledgePrintedItems(printData['id'].toString(), shishaItems);
+                    }
+
+                    if (kitchenItems.isEmpty && shishaItems.isEmpty) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text("لا توجد عناصر جديدة للإرسال")));
+                      return;
+                    }
+
+                    await refreshOrderItemsFromLocalApi();
 
                     if (!context.mounted) return;
 
@@ -408,9 +533,9 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                   } catch (error) {
                     if (!context.mounted) return;
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text("Printer Error: $error")),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text("Printer Error: $error")));
                   }
                 },
               ),
@@ -427,27 +552,46 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
 
                 onPressed: () async {
                   try {
-                    await saveChangesToSupabase();
+                    await saveChangesToLocalApi();
+                    final printData = await LocalOrderDetailsService.loadPrintData(
+                      widget.order.tableNumber,
+                    );
 
-                    await refreshOrderItemsFromSupabase();
+                    if (printData == null) return;
+
+                    final receiptItems = List<Map<String, dynamic>>.from(printData['items'] as List)
+                        .map(
+                          (item) => {
+                            'name': item['name'],
+                            'count': item['quantity'],
+                            'price': item['unit_price'],
+                          },
+                        )
+                        .toList();
+                    final subtotal = (printData['subtotal'] as num).toDouble();
+                    final discount = (printData['discount'] as num).toDouble();
 
                     await PrinterService.printReceipt(
                       tableName: "Table ${widget.order.tableNumber}",
-                      items: widget.order.items,
-                      total: total,
+                      orderNumber: printData['order_number'].toString(),
+                      items: receiptItems,
+                      subtotal: subtotal,
+                      discount: discount,
+                      discountPercent: subtotal > 0 ? (discount / subtotal) * 100 : 0,
+                      total: (printData['total'] as num).toDouble(),
                     );
 
                     if (!context.mounted) return;
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text("Receipt Printed")),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(const SnackBar(content: Text("Receipt Printed")));
                   } catch (error) {
                     if (!context.mounted) return;
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text("Printer Error: $error")),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text("Printer Error: $error")));
                   }
                 },
               ),
@@ -460,7 +604,7 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
               child: ElevatedButton(
                 onPressed: () async {
                   try {
-                    await saveChangesToSupabase();
+                    await saveChangesToLocalApi();
 
                     if (!context.mounted) return;
 
@@ -468,9 +612,9 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                   } catch (error) {
                     if (!context.mounted) return;
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text("Failed to save changes: $error")),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text("Failed to save changes: $error")));
                   }
                 },
 
@@ -486,7 +630,7 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
               child: ElevatedButton(
                 onPressed: () async {
                   try {
-                    await completeOrderInSupabase();
+                    await completeOrderLocally();
 
                     if (!context.mounted) return;
 
@@ -494,11 +638,9 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> {
                   } catch (error) {
                     if (!context.mounted) return;
 
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text("Failed to complete order: $error"),
-                      ),
-                    );
+                    ScaffoldMessenger.of(
+                      context,
+                    ).showSnackBar(SnackBar(content: Text("Failed to complete order: $error")));
                   }
                 },
 

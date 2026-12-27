@@ -3,7 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../services/supabase_service.dart';
+import '../services/local_admin_menu_service.dart';
+import '../services/local_menu_service.dart';
 
 class EditItemDialog extends StatefulWidget {
   final Map<String, dynamic> item;
@@ -36,14 +37,18 @@ class _EditItemDialogState extends State<EditItemDialog> {
   List<Map<String, dynamic>> categories = [];
 
   Future<void> loadCategories() async {
-  final data = await SupabaseService.client
-      .from('menu_categories')
-      .select()
-      .order('sort_order');
-
-  setState(() {
-    categories = List<Map<String, dynamic>>.from(data);
-  });
+  try {
+    final data = await LocalAdminMenuService.loadMenu();
+    if (!mounted) return;
+    setState(() {
+      categories = data.categories;
+    });
+  } catch (error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Could not load local categories: $error')),
+    );
+  }
 }
 
 
@@ -119,7 +124,7 @@ Widget build(BuildContext context) {
                 backgroundImage: imagePath.isNotEmpty
                     ? FileImage(File(imagePath))
                     : (imageUrl != null && imageUrl!.isNotEmpty)
-                        ? NetworkImage(imageUrl!)
+                        ? NetworkImage(LocalMenuService.resolveImageUrl(imageUrl!) ?? imageUrl!)
                         : null,
 
                 child: imagePath.isEmpty &&
@@ -186,7 +191,7 @@ Widget build(BuildContext context) {
             const SizedBox(height: 15),
 
             DropdownButtonFormField<String>(
-              value: categoryId,
+              initialValue: categoryId,
               decoration: const InputDecoration(
                 border: OutlineInputBorder(),
               ),
@@ -224,64 +229,39 @@ Widget build(BuildContext context) {
         return;
       }
 
-      String? newImageUrl = imageUrl;
+      try {
+        String? newImageUrl = imageUrl;
 
       if (imagePath.isNotEmpty) {
 
-        final bytes = await File(imagePath).readAsBytes();
-
-        final fileName =
-            "item_${DateTime.now().millisecondsSinceEpoch}.png";
-
-        await SupabaseService.client.storage
-            .from('restaurant-assets')
-            .uploadBinary(
-              'menu/$fileName',
-              bytes,
-            );
-
-        newImageUrl = SupabaseService.client.storage
-            .from('restaurant-assets')
-            .getPublicUrl(
-              'menu/$fileName',
-            );
+        newImageUrl = await LocalAdminMenuService.uploadMenuImage(imagePath);
       }
 
-      await SupabaseService.client
-          .from('menu_items')
-          .update({
-
-        'category_id': categoryId,
-
-        'name': nameController.text.trim(),
-
-        'price': double.parse(
-          normalPriceController.text,
-        ),
-
-        'price_normal': double.parse(
-          normalPriceController.text,
-        ),
-
-        'price_special': double.parse(
-          specialPriceController.text,
-        ),
-
-        'price_vip': double.parse(
-          vipPriceController.text,
-        ),
-
-        'image_url': newImageUrl,
-
-      }).eq(
-        'id',
-        widget.item['id'],
+      await LocalAdminMenuService.updateItem(
+        itemId: widget.item['id'].toString(),
+        categoryId: categoryId ?? '',
+        name: nameController.text.trim(),
+        priceNormal: double.parse(normalPriceController.text),
+        priceSpecial: double.parse(specialPriceController.text),
+        priceVip: double.parse(vipPriceController.text),
+        imageUrl: newImageUrl,
       );
 
-      if (mounted) {
-        Navigator.pop(
-          context,
-          true,
+        if (mounted) {
+          Navigator.pop(
+            context,
+            true,
+          );
+        }
+      } catch (error) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Could not save the item or upload its image: $error',
+            ),
+          ),
         );
       }
 

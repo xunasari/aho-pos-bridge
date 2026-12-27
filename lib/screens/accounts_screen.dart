@@ -3,7 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
-import '../services/supabase_service.dart';
+import '../models/account_summary.dart';
+import '../services/local_account_service.dart';
+import 'expenses_screen.dart';
+import 'purchases_list_screen.dart';
+import 'reports_screen.dart';
 
 class AccountsScreen extends StatefulWidget {
   const AccountsScreen({super.key});
@@ -18,83 +22,60 @@ class _AccountsScreenState extends State<AccountsScreen> {
   }
 
   Timer? _timer;
-  DateTime? _lastBusinessDate;
+  late DateTime selectedBusinessDate;
 
   DateTime getBusinessDate() {
     final now = DateTime.now();
 
-    if (now.hour < 4) {
+    if (now.hour < 5) {
       return DateTime(now.year, now.month, now.day).subtract(const Duration(days: 1));
     }
 
     return DateTime(now.year, now.month, now.day);
   }
 
-  List<Map<String, dynamic>> activeOrders = [];
-  List<Map<String, dynamic>> completedOrders = [];
+  AccountSummary? summary;
 
-  double currentRevenue = 0;
-  double dailyRevenue = 0;
-  double averageOrder = 0;
+  bool isLoading = true;
 
   @override
   void initState() {
     super.initState();
-
-    _lastBusinessDate = getBusinessDate();
+    selectedBusinessDate = getBusinessDate();
 
     loadData();
 
-    _timer = Timer.periodic(const Duration(minutes: 1), (_) {
-      final currentBusinessDate = getBusinessDate();
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) async {
+      if (!mounted) return;
 
-      if (currentBusinessDate != _lastBusinessDate) {
-        _lastBusinessDate = currentBusinessDate;
+      await loadData();
 
-        if (mounted) {
-          loadData();
-        }
-      }
     });
   }
 
+  (DateTime, DateTime) _selectedBusinessRange() {
+    final start = DateTime(
+      selectedBusinessDate.year,
+      selectedBusinessDate.month,
+      selectedBusinessDate.day,
+      5,
+    );
+    return (start, start.add(const Duration(days: 1)));
+  }
+
   Future<void> loadData() async {
-    final businessDate = getBusinessDate();
+    setState(() {
+      isLoading = true;
+    });
 
-    final start = businessDate.add(const Duration(hours: 4));
-    final end = start.add(const Duration(days: 1));
+    final (start, end) = _selectedBusinessRange();
+    summary = await LocalAccountService.loadSummaryByDate(start, end);
 
-    final activeData = await SupabaseService.client
-        .from('orders')
-        .select('total')
-        .eq('status', 'Open');
+    if (!mounted) return;
 
-    final completedData = await SupabaseService.client
-        .from('orders')
-        .select('total')
-        .eq('status', 'Completed')
-        .gte('created_at', start.toIso8601String())
-        .lt('created_at', end.toIso8601String());
-
-    activeOrders = List<Map<String, dynamic>>.from(activeData);
-    completedOrders = List<Map<String, dynamic>>.from(completedData);
-
-    currentRevenue = 0;
-    dailyRevenue = 0;
-
-    for (final order in activeOrders) {
-      currentRevenue += (order['total'] as num?)?.toDouble() ?? 0;
-    }
-
-    for (final order in completedOrders) {
-      dailyRevenue += (order['total'] as num?)?.toDouble() ?? 0;
-    }
-
-    averageOrder = completedOrders.isEmpty ? 0 : dailyRevenue / completedOrders.length;
-
-    if (mounted) {
-      setState(() {});
-    }
+    setState(() {
+      isLoading = false;
+    });
   }
 
   @override
@@ -105,127 +86,135 @@ class _AccountsScreenState extends State<AccountsScreen> {
           padding: const EdgeInsets.all(15),
           child: Column(
             children: [
-              const Text(
-                "حالة المطعم",
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-              ),
-
-              const SizedBox(height: 10),
-
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.receipt_long),
-                  title: const Text("الطلبات الحالية"),
-                  trailing: Text(
-                    activeOrders.length.toString(),
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 10),
-
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.table_restaurant),
-                  title: const Text("الطاولات المشغولة"),
-                  trailing: Text(
-                    activeOrders.length.toString(),
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-
-              const SizedBox(height: 10),
-
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.attach_money),
-                  title: const Text("الإيرادات الحالية"),
-                  trailing: Text(
-                    "${formatIQD(currentRevenue)} IQD",
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-
               const SizedBox(height: 20),
 
-              const Text(
-                "المبيعات اليومية",
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-              ),
-
-              const SizedBox(height: 10),
-
               Card(
                 child: ListTile(
-                  leading: const Icon(Icons.check_circle),
-                  title: const Text("الطلبات المكتملة"),
-                  trailing: Text(
-                    completedOrders.length.toString(),
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
+                  leading: const Icon(Icons.calendar_today),
+                  title: const Text("تاريخ يوم العمل"),
+                  subtitle: Text(DateFormat('dd/MM/yyyy').format(selectedBusinessDate)),
+                  trailing: const Icon(Icons.arrow_drop_down),
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: selectedBusinessDate,
+                      firstDate: DateTime(2024),
+                      lastDate: DateTime(2035),
+                    );
+                    if (picked != null && mounted) {
+                      setState(() {
+                        selectedBusinessDate = picked;
+                      });
+                      await loadData();
+                    }
+                  },
                 ),
               ),
 
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
 
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.attach_money),
-                  title: const Text("إيرادات اليوم"),
-                  trailing: Text(
-                    "${formatIQD(dailyRevenue)} IQD",
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
+              if (isLoading)
+                const Center(child: CircularProgressIndicator())
+              else ...[
+                _buildCard(
+                  icon: Icons.attach_money,
+                  color: Colors.green,
+                  title: "إجمالي المبيعات",
+                  value: summary!.sales,
                 ),
-              ),
 
-              const SizedBox(height: 10),
+                _buildCard(
+                  icon: Icons.money_off,
+                  color: Colors.red,
+                  title: "المصاريف",
+                  value: summary!.expenses,
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ExpensesScreen()),
+                    );
 
-              Card(
-                child: ListTile(
-                  leading: const Icon(Icons.analytics),
-                  title: const Text("متوسط ​​الطلب"),
-                  trailing: Text(
-                    "${formatIQD(averageOrder)} IQD",
-                    style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
+                    loadData();
+                  },
                 ),
-              ),
 
-              const SizedBox(height: 20),
+                _buildCard(
+                  icon: Icons.shopping_cart,
+                  color: Colors.orange,
+                  title: "المشتريات",
+                  value: summary!.purchases,
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const PurchasesListScreen()),
+                    );
 
-              const SizedBox(height: 20),
+                    loadData();
+                  },
+                ),
 
-              const SizedBox(height: 15),
+                _buildCard(
+                  icon: Icons.trending_up,
+                  color: Colors.blue,
+                  title: "الربح الإجمالي",
+                  value: summary!.grossProfit,
+                ),
 
-              const Text(
-                "الطلبات المكتملة",
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-              ),
+                _buildCard(
+                  icon: Icons.account_balance_wallet,
+                  color: Colors.purple,
+                  title: "الربح الصافي",
+                  value: summary!.netProfit,
+                ),
 
-              const SizedBox(height: 10),
+                _buildCard(
+                  icon: Icons.local_shipping,
+                  color: Colors.redAccent,
+                  title: "ديون الموردين",
+                  value: summary!.supplierDebt,
+                ),
+                _buildCard(
+                  icon: Icons.bar_chart,
+                  color: Colors.indigo,
+                  title: "التقارير",
+                  value: 0,
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const ReportsScreen()),
+                    );
 
-              ListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: completedOrders.length,
-                itemBuilder: (context, index) {
-                  final order = completedOrders[index];
-
-                  return Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.table_bar),
-                      title: const Text("الطلبات المكتملة"),
-                      subtitle: Text("${formatIQD((order['total'] as num).toDouble())} IQD"),
-                    ),
-                  );
-                },
-              ),
+                    loadData();
+                  },
+                ),
+              ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCard({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required double value,
+    VoidCallback? onTap,
+  }) {
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      elevation: 3,
+      child: ListTile(
+        onTap: onTap,
+        leading: CircleAvatar(
+          backgroundColor: color.withValues(alpha: .15),
+          child: Icon(icon, color: color),
+        ),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        trailing: Text(
+          "${formatIQD(value)} IQD",
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
       ),
     );

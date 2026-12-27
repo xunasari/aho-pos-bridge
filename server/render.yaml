@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: aho-restaurant-pos-demo-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_SCHEMA
+        value: pos
+      - key: PGSSLMODE
+        value: require
+      - key: DEFAULT_BRANCH_CODE
+        value: karbala-hotel
+      - key: POS_AUTH_REQUIRED
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: POS_AUTH_SECRET
+        sync: false
+      - key: HOTEL_API_BASE_URL
+        sync: false
+      - key: HOTEL_SERVICE_TOKEN
+        sync: false

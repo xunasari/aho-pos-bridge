@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../services/supabase_service.dart';
+import '../services/local_expense_service.dart';
 
 class AddCategoryDialog extends StatefulWidget {
   const AddCategoryDialog({super.key});
@@ -37,13 +37,17 @@ class _AddCategoryDialogState extends State<AddCategoryDialog> {
           onPressed: () async {
             if (controller.text.trim().isEmpty) return;
 
-            await SupabaseService.client.from('expense_categories').insert({
-              'restaurant_id': 'e0a047ae-d547-43e4-a93a-b0274b96916e',
-              'name': controller.text.trim(),
-            });
+            try {
+              await LocalExpenseService.addCategory(controller.text.trim());
 
-            if (mounted) {
-              Navigator.pop(context, true);
+              if (mounted) {
+                Navigator.pop(context, true);
+              }
+            } catch (error) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Could not add expense category: $error')),
+              );
             }
           },
           child: const Text("Save"),

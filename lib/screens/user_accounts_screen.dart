@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../dialogs/add_user_dialog.dart';
 //import '../models/user_role.dart';
-import '../services/supabase_service.dart';
+import '../services/local_user_service.dart';
 
 class UserAccountsScreen extends StatefulWidget {
   const UserAccountsScreen({super.key});
@@ -21,22 +21,15 @@ class _UserAccountsScreenState extends State<UserAccountsScreen> {
   }
 
   Future<void> loadUsers() async {
-    final data = await SupabaseService.client
-        .from('users')
-        .select()
-        .order('full_name');
+    final data = await LocalUserService.loadUsers();
 
     setState(() {
-      users = List<Map<String, dynamic>>.from(data);
+      users = data;
     });
   }
 
   Future<void> deleteUser(String id) async {
-    await SupabaseService.client
-        .from('users')
-        .delete()
-        .eq('id', id);
-
+    await LocalUserService.deleteUser(id);
     loadUsers();
   }
 

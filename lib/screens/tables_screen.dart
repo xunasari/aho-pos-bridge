@@ -1,14 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../models/order_model.dart';
 import '../models/table_model.dart';
-import '../services/supabase_service.dart';
-
+import '../services/local_realtime_service.dart';
+import '../services/local_tables_service.dart';
 import 'order_details_screen.dart';
 import 'reservation_details_screen.dart';
 import 'reserve_table_dialog.dart';
 import 'table_order_screen.dart';
-import 'package:intl/intl.dart';
 
 class TablesScreen extends StatefulWidget {
   const TablesScreen({super.key});
@@ -18,19 +20,38 @@ class TablesScreen extends StatefulWidget {
 }
 
 class _TablesScreenState extends State<TablesScreen> {
-
-String formatIQD(dynamic amount) {
-  return NumberFormat('#,###', 'en_US')
-      .format((amount as num).toDouble());
-}
+  String formatIQD(dynamic amount) {
+    return NumberFormat('#,###', 'en_US').format((amount as num).toDouble());
+  }
 
   List<TableModel> tables = [];
   Map<int, OrderModel> orders = {};
+
+  late final LocalRealtimeService _localRealtimeService;
+  StreamSubscription<void>? _localRealtimeSubscription;
+  Timer? _realtimeRefreshTimer;
+  bool _isLoadingTables = false;
 
   @override
   void initState() {
     super.initState();
     loadTables();
+    _localRealtimeService = LocalRealtimeService();
+    _localRealtimeSubscription = _localRealtimeService.tableChanges.listen((_) {
+      _scheduleRealtimeRefresh();
+    });
+    _localRealtimeService.start();
+  }
+
+  void _scheduleRealtimeRefresh() {
+    if (!mounted) return;
+
+    _realtimeRefreshTimer?.cancel();
+    _realtimeRefreshTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) {
+        loadTables();
+      }
+    });
   }
 
   TableStatus tableStatusFromText(String? status) {
@@ -45,14 +66,12 @@ String formatIQD(dynamic amount) {
   }
 
   Future<void> loadTables() async {
-    try {
-      final tableData = await SupabaseService.client
-    .from('restaurant_tables')
-    .select('id, table_number, status')
-    .eq('is_active', true)
-    .order('table_number');
+    if (_isLoadingTables) return;
+    _isLoadingTables = true;
 
-      final tableRows = List<Map<String, dynamic>>.from(tableData);
+    try {
+      final overview = await LocalTablesService.loadOverview();
+      final tableRows = overview.tables;
 
       final loadedTables = tableRows.map((row) {
         return TableModel(
@@ -61,70 +80,13 @@ String formatIQD(dynamic amount) {
         );
       }).toList();
 
-      final tableIdsByNumber = <int, dynamic>{};
-
-      for (final row in tableRows) {
-        tableIdsByNumber[row['table_number'] as int] = row['id'];
-      }
-
-      final orderData = await SupabaseService.client
-          .from('orders')
-          .select('id, table_id, total, created_at')
-          .eq('status', 'Open')
-          .order('created_at', ascending: false);
-
-      final openOrders = List<Map<String, dynamic>>.from(orderData);
-      final latestOpenOrdersByTableId = <dynamic, Map<String, dynamic>>{};
-
-      for (final order in openOrders) {
-        final tableId = order['table_id'];
-
-        if (!latestOpenOrdersByTableId.containsKey(tableId)) {
-          latestOpenOrdersByTableId[tableId] = order;
-        }
-      }
-
-      final orderIds = latestOpenOrdersByTableId.values
-          .map((order) => order['id'])
-          .toList();
-
-      List<Map<String, dynamic>> orderItems = [];
-      Map<dynamic, String> menuItemNames = {};
-
-      if (orderIds.isNotEmpty) {
-        final itemData = await SupabaseService.client
-            .from('order_items')
-            .select('order_id, menu_item_id, quantity, unit_price')
-            .inFilter('order_id', orderIds);
-
-        orderItems = List<Map<String, dynamic>>.from(itemData);
-
-        final menuItemIds = orderItems
-            .map((item) => item['menu_item_id'])
-            .where((id) => id != null)
-            .toSet()
-            .toList();
-
-        if (menuItemIds.isNotEmpty) {
-          final menuItemData = await SupabaseService.client
-              .from('menu_items')
-              .select('id, name')
-              .inFilter('id', menuItemIds);
-
-          for (final item in List<Map<String, dynamic>>.from(menuItemData)) {
-            menuItemNames[item['id']] = item['name']?.toString() ?? "";
-          }
-        }
-      }
-
       final loadedOrders = <int, OrderModel>{};
 
-      for (final table in loadedTables) {
+      for (var index = 0; index < loadedTables.length; index++) {
+        final table = loadedTables[index];
         if (table.status != TableStatus.occupied) continue;
 
-        final tableId = tableIdsByNumber[table.tableNumber];
-
-        final order = latestOpenOrdersByTableId[tableId];
+        final order = tableRows[index]['order'] as Map<String, dynamic>?;
 
         if (order == null) {
           loadedOrders[table.tableNumber] = OrderModel(
@@ -135,24 +97,35 @@ String formatIQD(dynamic amount) {
           continue;
         }
 
-        final items = orderItems
-            .where((item) => item['order_id'] == order['id'])
-            .map((item) {
-              final quantity = (item['quantity'] as num?)?.toInt() ?? 0;
-              final price = (item['unit_price'] as num?)?.toDouble() ?? 0;
+        final orderItems = List<Map<String, dynamic>>.from(order['items'] as List);
+        final items = orderItems.map((item) {
+          final quantity = (item['quantity'] as num?)?.toInt() ?? 0;
+          final price = (item['unit_price'] as num?)?.toDouble() ?? 0;
 
-              return {
-                "name": menuItemNames[item['menu_item_id']] ?? "",
-                "price": price,
-                "count": quantity,
-              };
-            })
-            .toList();
+          return {
+            "menuItemId": item['menu_item_id'],
+            "priceType": item['price_type']?.toString() ?? 'normal',
+            "name": item['name']?.toString() ?? "",
+            "price": price,
+            "count": quantity,
+          };
+        }).toList();
+
+        final subtotal = (order['subtotal'] as num?)?.toDouble() ?? 0;
+
+        final discount = (order['discount'] as num?)?.toDouble() ?? 0;
+
+        double discountPercent = 0;
+
+        if (subtotal > 0) {
+          discountPercent = (discount / subtotal) * 100;
+        }
 
         loadedOrders[table.tableNumber] = OrderModel(
           tableNumber: table.tableNumber,
           items: items,
-          total: (order['total'] as num?)?.toDouble() ?? 0,
+          total: subtotal,
+          discountPercent: discountPercent,
         );
       }
 
@@ -168,20 +141,34 @@ String formatIQD(dynamic amount) {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text("Failed to load tables: $error")));
+    } finally {
+      _isLoadingTables = false;
     }
   }
 
   @override
+  void dispose() {
+    _realtimeRefreshTimer?.cancel();
+    _localRealtimeSubscription?.cancel();
+    _localRealtimeService.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final availableWidth = MediaQuery.sizeOf(context).width;
+    final columns = (availableWidth / 190).floor().clamp(3, 7).toInt();
+
     return GridView.builder(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(16),
 
       itemCount: tables.length,
 
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: columns,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+        childAspectRatio: 1.16,
       ),
 
       itemBuilder: (context, index) {
@@ -197,31 +184,38 @@ String formatIQD(dynamic amount) {
           }
         }
 
-        Color tableColor;
+        late Color statusColor;
+        late Color statusBackground;
+        late String statusLabel;
 
         switch (table.status) {
           case TableStatus.empty:
-            tableColor = Colors.green;
+            statusColor = const Color(0xFF278556);
+            statusBackground = const Color(0xFFE8F5EE);
+            statusLabel = 'متاحة';
             break;
 
           case TableStatus.reserved:
-            tableColor = Colors.orange;
+            statusColor = const Color(0xFFB86509);
+            statusBackground = const Color(0xFFFFF3E3);
+            statusLabel = 'محجوزة';
             break;
 
           case TableStatus.occupied:
-            tableColor = Colors.red;
+            statusColor = const Color(0xFFC1433E);
+            statusBackground = const Color(0xFFFBEAE9);
+            statusLabel = 'مشغولة';
             break;
         }
 
-        return InkWell(
+        return Card(
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
           onTap: () async {
             if (table.status == TableStatus.empty) {
               final result = await Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      TableOrderScreen(tableNumber: table.tableNumber),
-                ),
+                MaterialPageRoute(builder: (_) => TableOrderScreen(tableNumber: table.tableNumber)),
               );
 
               if (result == true && mounted) {
@@ -230,9 +224,7 @@ String formatIQD(dynamic amount) {
             } else if (table.status == TableStatus.reserved) {
               await Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => ReservationDetailsScreen(table: table),
-                ),
+                MaterialPageRoute(builder: (_) => ReservationDetailsScreen(table: table)),
               );
 
               if (mounted) {
@@ -241,9 +233,7 @@ String formatIQD(dynamic amount) {
             } else {
               await Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => OrderDetailsScreen(order: order!),
-                ),
+                MaterialPageRoute(builder: (_) => OrderDetailsScreen(order: order!)),
               );
 
               if (mounted) {
@@ -265,66 +255,44 @@ String formatIQD(dynamic amount) {
             }
           },
 
-          child: Card(
-            color: tableColor,
-            elevation: 5,
-
-            child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    "Table ${table.tableNumber}",
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 18,
-                    ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'طاولة ${table.tableNumber}',
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: statusBackground,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          statusLabel,
+                          style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                   ),
-
-                  const SizedBox(height: 8),
-
+                  const Spacer(),
                   if (table.status == TableStatus.empty)
-                    const Text("Empty", style: TextStyle(color: Colors.white)),
-
+                    Text('اضغط لفتح طلب', style: TextStyle(color: Colors.grey.shade600)),
                   if (table.status == TableStatus.reserved)
-                    Column(
-                      children: [
-                        const Text(
-                          "Reserved",
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-
-                        Text(
-                          table.reservedName,
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                      ],
+                    Text(table.reservedName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  if (table.status == TableStatus.occupied) ...[
+                    Text('$totalItems أصناف', style: TextStyle(color: Colors.grey.shade700)),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${formatIQD(order?.total ?? 0)} IQD',
+                      style: TextStyle(color: statusColor, fontSize: 17, fontWeight: FontWeight.w800),
                     ),
-
-                  if (table.status == TableStatus.occupied)
-                    Column(
-                      children: [
-                        Text(
-                          "$totalItems Items",
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-
-                        Text(
-                          "${formatIQD(order?.total ?? 0)} IQD",
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
+                  ],
                 ],
               ),
             ),

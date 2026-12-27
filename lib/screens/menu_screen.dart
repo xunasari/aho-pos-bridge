@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
+import '../models/current_user.dart';
+import '../models/user_role.dart';
+import '../services/local_menu_service.dart';
+import '../services/local_order_service.dart';
 import '../widgets/price_selector.dart';
-import '../services/supabase_service.dart';
 
 class MenuScreen extends StatefulWidget {
   final int tableNumber;
@@ -15,191 +19,74 @@ class MenuScreen extends StatefulWidget {
 
 class _MenuScreenState extends State<MenuScreen> {
   String selectedCategory = "طعام";
+  String selectedPriceType = 'normal';
   List<Map<String, dynamic>> categories = [];
   List<Map<String, dynamic>> menuItems = [];
+  String searchText = "";
+  String? menuLoadError;
+  bool get canSeePrices =>
+      CurrentUser.role == UserRole.manager || CurrentUser.role == UserRole.cashier;
 
   String formatIQD(num amount) {
     return "${NumberFormat('#,###', 'en_US').format(amount)} IQD";
   }
 
-  Future<void> loadMenuItems() async {
-    final data = await SupabaseService.client
-        .from('menu_items')
-        .select()
-        .eq('is_available', true)
-        .order('name');
+  static const _priceTypeLabels = {
+    'normal': 'عادي',
+    'special': 'مخصوص',
+    'vip': 'VIP',
+  };
 
-    if (!mounted) return;
+  String get selectedPriceKey => 'price_$selectedPriceType';
 
-    setState(() {
-      menuItems = List<Map<String, dynamic>>.from(data).map((item) {
-        return {...item, 'normal_count': 0, 'special_count': 0, 'vip_count': 0};
-      }).toList();
-    });
+  String get selectedCountKey => '${selectedPriceType}_count';
+
+  double selectedPriceFor(Map<String, dynamic> item) {
+    return (item[selectedPriceKey] as num?)?.toDouble() ?? 0;
   }
 
-  Future<void> loadCategories() async {
-    final data = await SupabaseService.client
-        .from('menu_categories')
-        .select()
-        .eq('is_active', true)
-        .order('sort_order');
-
-    if (!mounted) return;
-
-    setState(() {
-      categories = List<Map<String, dynamic>>.from(data);
-
-      if (categories.isNotEmpty) {
-        selectedCategory = categories.first['name'].toString();
-      }
-    });
+  int selectedCountFor(Map<String, dynamic> item) {
+    return (item[selectedCountKey] as num?)?.toInt() ?? 0;
   }
 
-  Future<void> saveOrderToSupabase(List<Map<String, dynamic>> selectedItems, double total) async {
-    final tableData = await SupabaseService.client
-        .from('restaurant_tables')
-        .select('id')
-        .eq('table_number', widget.tableNumber)
-        .limit(1);
+  Future<void> loadMenu() async {
+    try {
+      final data = await LocalMenuService.loadMenu();
 
-    final tables = List<Map<String, dynamic>>.from(tableData);
+      if (!mounted) return;
 
-    if (tables.isEmpty) return;
+      setState(() {
+        categories = data.categories;
+        menuItems = data.menuItems.map((item) {
+          return {...item, 'normal_count': 0, 'special_count': 0, 'vip_count': 0};
+        }).toList();
+        menuLoadError = null;
 
-    final tableId = tables.first['id'];
+        if (categories.isNotEmpty) {
+          selectedCategory = categories.first['name'].toString();
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
 
-    Map<String, dynamic>? order;
-
-    if (widget.addToExistingOrder) {
-      final orderData = await SupabaseService.client
-          .from('orders')
-          .select('id, total, subtotal, created_at')
-          .eq('table_id', tableId)
-          .eq('status', 'Open')
-          .order('created_at', ascending: false)
-          .limit(1);
-
-      final openOrders = List<Map<String, dynamic>>.from(orderData);
-
-      if (openOrders.isNotEmpty) {
-        order = openOrders.first;
-      }
+      setState(() {
+        menuLoadError = 'Unable to load the local menu: $error';
+      });
     }
+  }
 
-    order ??= await SupabaseService.client
-        .from('orders')
-        .insert({
-          'restaurant_id': 'e0a047ae-d547-43e4-a93a-b0274b96916e',
-          'table_id': tableId,
-          'status': 'Open',
-          'subtotal': total,
-          'discount': 0,
-          'tax': 0,
-          'total': total,
-          'payment_status': 'Unpaid',
-        })
-        .select()
-        .single();
-
-    final orderId = order['id'];
-
-    final existingData = await SupabaseService.client
-        .from('order_items')
-        .select('id, menu_item_id, quantity, unit_price, total_price')
-        .eq('order_id', orderId);
-
-    final existingItems = List<Map<String, dynamic>>.from(existingData);
-
-    for (final item in selectedItems) {
-  final menuItemId = item['id'];
-
-  final priceTypes = [
-    {
-      "type": "normal",
-      "price": (item['price_normal'] as num).toDouble(),
-      "count": item['normal_count'] as int,
-    },
-    {
-      "type": "special",
-      "price": (item['price_special'] as num).toDouble(),
-      "count": item['special_count'] as int,
-    },
-    {
-      "type": "vip",
-      "price": (item['price_vip'] as num).toDouble(),
-      "count": item['vip_count'] as int,
-    },
-  ];
-
-  for (final row in priceTypes) {
-    final priceType = row["type"] as String;
-    final price = row["price"] as double;
-    final addedCount = row["count"] as int;
-
-    if (addedCount == 0) continue;
-
-      final existingItem = existingItems.cast<Map<String, dynamic>?>().firstWhere(
-  (row) =>
-      row?['menu_item_id'] == menuItemId &&
-      row?['price_type'] == priceType,
-  orElse: () => null,
-);
-
-      if (existingItem == null) {
-        final insertedItem = await SupabaseService.client
-            .from('order_items')
-            .insert({
-              'order_id': orderId,
-              'menu_item_id': menuItemId,
-              'price_type': priceType,
-              'quantity': addedCount,
-              'unit_price': price,
-              'total_price': price * addedCount,
-              
-            })
-            .select('id, menu_item_id, price_type, quantity, unit_price, total_price')
-            .single();
-
-        existingItems.add(Map<String, dynamic>.from(insertedItem));
-      } else {
-        final oldCount = (existingItem['quantity'] as num?)?.toInt() ?? 0;
-        final newCount = oldCount + addedCount;
-
-        await SupabaseService.client
-            .from('order_items')
-            .update({'quantity': newCount, 'unit_price': price, 'total_price': price * newCount})
-            .eq('id', existingItem['id']);
-
-        existingItem['quantity'] = newCount;
-        existingItem['unit_price'] = price;
-        existingItem['total_price'] = price * newCount;
-      }
-     }
-   }
-
-    double newTotal = 0;
-
-    for (final item in existingItems) {
-      newTotal += (item['total_price'] as num?)?.toDouble() ?? 0;
-    }
-
-    await SupabaseService.client
-        .from('orders')
-        .update({'subtotal': newTotal, 'total': newTotal})
-        .eq('id', orderId);
-
-    await SupabaseService.client
-        .from('restaurant_tables')
-        .update({'status': 'occupied'})
-        .eq('table_number', widget.tableNumber);
+  Future<void> saveOrderToLocalApi(List<Map<String, dynamic>> selectedItems) {
+    return LocalOrderService.saveOrder(
+      tableNumber: widget.tableNumber,
+      addToExistingOrder: widget.addToExistingOrder,
+      selectedItems: selectedItems,
+    );
   }
 
   @override
   void initState() {
     super.initState();
-    loadMenuItems();
-    loadCategories();
+    loadMenu();
   }
 
   ButtonStyle categoryStyle(bool selected) {
@@ -230,7 +117,13 @@ class _MenuScreenState extends State<MenuScreen> {
         orElse: () => {},
       );
 
-      return category.isNotEmpty && category['name'] == selectedCategory;
+      final matchesCategory = category.isNotEmpty && category['name'] == selectedCategory;
+
+      final matchesSearch =
+          searchText.isEmpty ||
+          food['name'].toString().toLowerCase().contains(searchText.toLowerCase());
+
+      return matchesCategory && matchesSearch;
     }).toList();
 
     return Scaffold(
@@ -245,6 +138,71 @@ class _MenuScreenState extends State<MenuScreen> {
       body: Column(
         children: [
           const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade50,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.orange.shade100),
+              ),
+              child: Row(
+                children: _priceTypeLabels.entries.map((entry) {
+                  final isSelected = selectedPriceType == entry.key;
+
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          curve: Curves.easeOut,
+                          decoration: BoxDecoration(
+                            color: isSelected ? Colors.orange : Colors.transparent,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              setState(() {
+                                selectedPriceType = entry.key;
+                              });
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              child: Text(
+                                entry.value,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: isSelected ? Colors.white : Colors.orange.shade900,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (menuLoadError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                menuLoadError!,
+                style: const TextStyle(color: Colors.red),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          if (menuLoadError != null) const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: SizedBox(
@@ -270,16 +228,54 @@ class _MenuScreenState extends State<MenuScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: TextField(
+              onChanged: (value) {
+                setState(() {
+                  searchText = value;
+                });
+              },
+              decoration: InputDecoration(
+                hintText: "ابحث عن صنف...",
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: searchText.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          setState(() {
+                            searchText = "";
+                          });
+                        },
+                      )
+                    : null,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.only(bottom: 20),
-              itemCount: filteredItems.length,
-              itemBuilder: (context, index) {
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isDesktop = constraints.maxWidth >= 950;
+                final isTablet = constraints.maxWidth >= 650;
+
+                return GridView.builder(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
+                  itemCount: filteredItems.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: isDesktop ? 3 : (isTablet ? 2 : 1),
+                    mainAxisExtent: 128,
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                  ),
+                  itemBuilder: (context, index) {
                 final item = filteredItems[index];
 
                 return Card(
-                  elevation: 5,
-                  margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  clipBehavior: Clip.antiAlias,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                   child: ListTile(
                     contentPadding: const EdgeInsets.all(12),
@@ -292,9 +288,9 @@ class _MenuScreenState extends State<MenuScreen> {
                           color: Colors.orange.shade100,
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: item['image_url'] != null
+                        child: LocalMenuService.resolveImageUrl(item['image_url']) != null
                             ? Image.network(
-                                item['image_url'],
+                                LocalMenuService.resolveImageUrl(item['image_url'])!,
                                 width: 65,
                                 height: 65,
                                 fit: BoxFit.cover,
@@ -315,54 +311,19 @@ class _MenuScreenState extends State<MenuScreen> {
                         const SizedBox(height: 8),
 
                         PriceSelector(
-                          title: "عادی",
-                          price: (item['price_normal'] as num).toDouble(),
-                          count: item['normal_count'],
+                          title: _priceTypeLabels[selectedPriceType]!,
+                          price: selectedPriceFor(item),
+                          showPrice: canSeePrices,
+                          count: selectedCountFor(item),
                           onAdd: () {
                             setState(() {
-                              item['normal_count']++;
+                              item[selectedCountKey] = selectedCountFor(item) + 1;
                             });
                           },
                           onRemove: () {
                             setState(() {
-                              if (item['normal_count'] > 0) {
-                                item['normal_count']--;
-                              }
-                            });
-                          },
-                        ),
-
-                        PriceSelector(
-                          title: "مخصوص",
-                          price: (item['price_special'] as num).toDouble(),
-                          count: item['special_count'],
-                          onAdd: () {
-                            setState(() {
-                              item['special_count']++;
-                            });
-                          },
-                          onRemove: () {
-                            setState(() {
-                              if (item['special_count'] > 0) {
-                                item['special_count']--;
-                              }
-                            });
-                          },
-                        ),
-
-                        PriceSelector(
-                          title: "VIP",
-                          price: (item['price_vip'] as num).toDouble(),
-                          count: item['vip_count'],
-                          onAdd: () {
-                            setState(() {
-                              item['vip_count']++;
-                            });
-                          },
-                          onRemove: () {
-                            setState(() {
-                              if (item['vip_count'] > 0) {
-                                item['vip_count']--;
+                              if (selectedCountFor(item) > 0) {
+                                item[selectedCountKey] = selectedCountFor(item) - 1;
                               }
                             });
                           },
@@ -370,6 +331,8 @@ class _MenuScreenState extends State<MenuScreen> {
                       ],
                     ), // Column
                   ), //
+                );
+              },
                 );
               },
             ),
@@ -383,31 +346,32 @@ class _MenuScreenState extends State<MenuScreen> {
             ),
             child: Column(
               children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.orange,
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Column(
-                    children: [
-                      const Text(
-                        "المجموع",
-                        style: TextStyle(color: Colors.white70, letterSpacing: 2),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        formatIQD(total),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 30,
-                          fontWeight: FontWeight.bold,
+                if (canSeePrices)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.orange,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Column(
+                      children: [
+                        const Text(
+                          "المجموع",
+                          style: TextStyle(color: Colors.white70, letterSpacing: 2),
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 5),
+                        Text(
+                          formatIQD(total),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 30,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
                 const SizedBox(height: 16),
                 SizedBox(
                   width: double.infinity,
@@ -442,7 +406,7 @@ class _MenuScreenState extends State<MenuScreen> {
                         }
                       }
 
-                      await saveOrderToSupabase(selectedItems, total);
+                      await saveOrderToLocalApi(selectedItems);
 
                       for (var food in menuItems) {
                         food['normal_count'] = 0;

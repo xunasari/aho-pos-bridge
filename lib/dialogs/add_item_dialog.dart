@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../services/supabase_service.dart';
+import '../services/local_admin_menu_service.dart';
 
 class AddItemDialog extends StatefulWidget {
   const AddItemDialog({super.key});
@@ -32,15 +32,21 @@ class _AddItemDialogState extends State<AddItemDialog> {
   }
 
   Future<void> loadCategories() async {
-    final data = await SupabaseService.client.from('menu_categories').select().order('sort_order');
-
-    setState(() {
-      categories = List<Map<String, dynamic>>.from(data);
-
-      if (categories.isNotEmpty) {
-        categoryId = categories.first['id'];
-      }
-    });
+    try {
+      final data = await LocalAdminMenuService.loadMenu();
+      if (!mounted) return;
+      setState(() {
+        categories = data.categories;
+        if (categories.isNotEmpty) {
+          categoryId = categories.first['id']?.toString();
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not load local categories: $error')),
+      );
+    }
   }
 
   @override
@@ -78,13 +84,13 @@ class _AddItemDialogState extends State<AddItemDialog> {
               TextButton.icon(
                 onPressed: pickImage,
                 icon: const Icon(Icons.photo),
-                label: const Text("Select Image"),
+                label: const Text("اضافه صورة"),
               ),
               const SizedBox(height: 20),
               TextFormField(
                 controller: nameController,
                 decoration: const InputDecoration(
-                  labelText: "Item Name",
+                  labelText: "اسم عنصر",
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -93,7 +99,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
                 controller: normalPriceController,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                  labelText: "Normal Price",
+                  labelText: "السعر العادي",
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -104,7 +110,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
                 controller: specialPriceController,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                  labelText: "Special Price",
+                  labelText: "السعر الخاص",
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -115,7 +121,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
                 controller: vipPriceController,
                 keyboardType: TextInputType.number,
                 decoration: const InputDecoration(
-                  labelText: "VIP Price",
+                  labelText: "سعر VIP",
                   border: OutlineInputBorder(),
                 ),
               ),
@@ -152,45 +158,39 @@ class _AddItemDialogState extends State<AddItemDialog> {
                       return;
                     }
 
-                    String? imageUrl;
+                    try {
+                      String? imageUrl;
 
                     if (imagePath.isNotEmpty) {
-                      final bytes = await File(imagePath).readAsBytes();
-
-                      final fileName = 'item_${DateTime.now().millisecondsSinceEpoch}.png';
-
-                      await SupabaseService.client.storage
-                          .from('restaurant-assets')
-                          .uploadBinary('menu/$fileName', bytes);
-
-                      imageUrl = SupabaseService.client.storage
-                          .from('restaurant-assets')
-                          .getPublicUrl('menu/$fileName');
+                      imageUrl = await LocalAdminMenuService.uploadMenuImage(imagePath);
                     }
 
-                    await SupabaseService.client.from('menu_items').insert({
-                      'restaurant_id': 'e0a047ae-d547-43e4-a93a-b0274b96916e',
+                    await LocalAdminMenuService.addItem(
+                      categoryId: categoryId ?? '',
+                      name: nameController.text.trim(),
+                      priceNormal: double.parse(normalPriceController.text),
+                      priceSpecial: double.parse(specialPriceController.text),
+                      priceVip: double.parse(vipPriceController.text),
+                      imageUrl: imageUrl,
+                    );
+                      print("Item added successfully");
 
-                      'category_id': categoryId,
+                      if (mounted) {
+                        Navigator.pop(context, true);
+                      }
+                    } catch (error) {
+                      if (!mounted) return;
 
-                      'name': nameController.text.trim(),
-
-                      'price': double.parse(normalPriceController.text),
-                      'price_normal': double.parse(normalPriceController.text),
-                      'price_special': double.parse(specialPriceController.text),
-                      'price_vip': double.parse(vipPriceController.text),
-
-                      'image_url': imageUrl,
-
-                      'is_available': true,
-                    });
-                    print("Item Saved");
-
-                    if (mounted) {
-                      Navigator.pop(context, true);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Could not save the item or upload its image: $error',
+                          ),
+                        ),
+                      );
                     }
                   },
-                  child: const Text("Save"),
+                  child: const Text("خزن"),
                 ),
               ),
             ],

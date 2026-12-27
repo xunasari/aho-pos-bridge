@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../services/supabase_service.dart';
+import '../services/local_tables_service.dart';
 
 class ManageTablesScreen extends StatefulWidget {
   const ManageTablesScreen({super.key});
@@ -19,11 +19,7 @@ class _ManageTablesScreenState extends State<ManageTablesScreen> {
   }
 
   Future<void> loadTables() async {
-    final data = await SupabaseService.client
-        .from('restaurant_tables')
-        .select()
-        .eq('is_active', true)
-        .order('table_number');
+    final data = await LocalTablesService.loadManagedTables();
 
     setState(() {
       tables = List<Map<String, dynamic>>.from(data);
@@ -44,34 +40,7 @@ class _ManageTablesScreenState extends State<ManageTablesScreen> {
   }
 
   Future<void> addTable() async {
-    final data = await SupabaseService.client
-        .from('restaurant_tables')
-        .select('table_number')
-        .order('table_number', ascending: false)
-        .limit(1);
-
-    int newNumber = 1;
-
-    final list = List<Map<String, dynamic>>.from(data);
-
-    if (list.isNotEmpty) {
-      newNumber = (list.first['table_number'] as int) + 1;
-    }
-
-    await SupabaseService.client.from('restaurant_tables').insert({
-      'restaurant_id': 'e0a047ae-d547-43e4-a93a-b0274b96916e',
-
-      'table_number': newNumber,
-
-      'table_name': 'Table $newNumber',
-
-      'seats': 4,
-
-      'status': 'empty',
-
-      'is_active': true,
-    });
-
+    await LocalTablesService.addManagedTable();
     await loadTables();
   }
 
@@ -86,10 +55,9 @@ class _ManageTablesScreenState extends State<ManageTablesScreen> {
       return;
     }
 
-    await SupabaseService.client
-        .from('restaurant_tables')
-        .update({'is_active': false})
-        .eq('id', table['id']);
+    await LocalTablesService.deactivateManagedTable(
+      (table['table_number'] as num).toInt(),
+    );
 
     await loadTables();
   }
@@ -115,6 +83,9 @@ class _ManageTablesScreenState extends State<ManageTablesScreen> {
           Expanded(
             child: ListView.builder(
               itemCount: tables.length,
+              padding: EdgeInsets.only(
+                bottom: 96 + MediaQuery.paddingOf(context).bottom,
+              ),
 
               itemBuilder: (context, index) {
                 final table = tables[index];

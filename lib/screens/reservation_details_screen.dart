@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/table_model.dart';
+import '../services/local_tables_service.dart';
 import 'menu_screen.dart';
 
 class ReservationDetailsScreen extends StatelessWidget {
@@ -17,10 +18,7 @@ class ReservationDetailsScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              "Reservation",
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-            ),
+            const Text("Reservation", style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
 
             const SizedBox(height: 25),
 
@@ -43,12 +41,14 @@ class ReservationDetailsScreen extends StatelessWidget {
                 onPressed: () async {
                   table.status = TableStatus.occupied;
 
+                  await LocalTablesService.updateTableStatus(
+                    tableNumber: table.tableNumber,
+                    status: 'occupied',
+                  );
+
                   await Navigator.pushReplacement(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          MenuScreen(tableNumber: table.tableNumber),
-                    ),
+                    MaterialPageRoute(builder: (_) => MenuScreen(tableNumber: table.tableNumber)),
                   );
                 },
                 child: const Text("Start Order"),
@@ -61,7 +61,7 @@ class ReservationDetailsScreen extends StatelessWidget {
               width: double.infinity,
               child: ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                onPressed: () {
+                onPressed: () async {
                   table.status = TableStatus.empty;
 
                   table.reservedName = "";
@@ -71,6 +71,11 @@ class ReservationDetailsScreen extends StatelessWidget {
                   table.guests = 0;
 
                   table.reservedTime = null;
+
+                  await LocalTablesService.updateTableStatus(
+                    tableNumber: table.tableNumber,
+                    status: 'empty',
+                  );
 
                   Navigator.pop(context);
                 },

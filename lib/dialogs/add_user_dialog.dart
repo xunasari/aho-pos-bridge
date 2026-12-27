@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/user_account.dart';
 import '../models/user_role.dart';
-import '../services/supabase_service.dart';
+import '../services/local_user_service.dart';
 
 class AddUserDialog extends StatefulWidget {
   final Function(UserAccount) onSave;
@@ -77,19 +77,13 @@ class _AddUserDialogState extends State<AddUserDialog> {
 
         ElevatedButton(
           onPressed: () async {
-            await SupabaseService.client.from('users').insert({
-              'restaurant_id': 'e0a047ae-d547-43e4-a93a-b0274b96916e',
-
-              'full_name': fullNameController.text,
-
-              'username': usernameController.text,
-
-              'password': passwordController.text,
-
-              'phone': phoneController.text,
-
-              'role': role.name,
-            });
+            await LocalUserService.addUser(
+              fullName: fullNameController.text,
+              username: usernameController.text,
+              password: passwordController.text,
+              phone: phoneController.text,
+              role: role.name,
+            );
 
             Navigator.pop(context);
           },

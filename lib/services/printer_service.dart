@@ -1,14 +1,19 @@
 import 'dart:io';
-import 'package:intl/intl.dart';
+import 'dart:ui' as ui;
 
 import 'package:esc_pos_utils/esc_pos_utils.dart' as esc;
+import 'package:intl/intl.dart';
+
+import '../printing/models/ticket_data.dart';
+import '../printing/models/ticket_item.dart';
+import '../printing/printer/bitmap_printer.dart';
+import '../printing/renderer/ticket_renderer.dart';
 import 'printer_config.dart';
 
 class PrinterService {
-
   static String formatIQD(double amount) {
-  return NumberFormat('#,###', 'en_US').format(amount);
-}
+    return NumberFormat('#,###', 'en_US').format(amount);
+  }
   // =========================
   // TEST PRINTER
   // =========================
@@ -27,7 +32,7 @@ class PrinterService {
     List<int> bytes = [];
 
     bytes += generator.text(
-      'Burj Ankawa',
+      'مطعم برج عنكاوا',
       styles: const esc.PosStyles(
         align: esc.PosAlign.center,
         bold: true,
@@ -39,7 +44,7 @@ class PrinterService {
     bytes += generator.hr();
 
     bytes += generator.text(
-      'Printer Connected Successfully',
+      'مطعم برج عنكاوا',
       styles: const esc.PosStyles(align: esc.PosAlign.center),
     );
 
@@ -54,192 +59,161 @@ class PrinterService {
     await socket.close();
   }
 
-  // =========================
-  // ORDER RECEIPT
-  // =========================
-
-  static Future<void> printReceipt({
-    required String tableName,
-    required List<Map<String, dynamic>> items,
-    required double total,
+  static Future<void> testPrintForPrinter({
+    required String ipAddress,
+    required int port,
+    required String printerName,
   }) async {
     final socket = await Socket.connect(
-      PrinterConfig.cashierIp,
-      PrinterConfig.cashierPort,
+      ipAddress,
+      port,
       timeout: const Duration(seconds: 5),
     );
 
-    final profile = await esc.CapabilityProfile.load(name: 'XP-N160I');
+    try {
+      final profile = await esc.CapabilityProfile.load(name: 'XP-N160I');
+      final generator = esc.Generator(esc.PaperSize.mm80, profile);
+      final bytes = <int>[
+        ...generator.text(
+          'AHO REST',
+          styles: const esc.PosStyles(
+            align: esc.PosAlign.center,
+            bold: true,
+            height: esc.PosTextSize.size2,
+            width: esc.PosTextSize.size2,
+          ),
+        ),
+        ...generator.text('Printer Test', styles: const esc.PosStyles(align: esc.PosAlign.center, bold: true)),
+        ...generator.hr(),
+        ...generator.text('Printer: $printerName'),
+        ...generator.text('IP: $ipAddress:$port'),
+        ...generator.text('Connection OK', styles: const esc.PosStyles(align: esc.PosAlign.center, bold: true)),
+        ...generator.feed(3),
+        ...generator.cut(),
+      ];
 
-    final generator = esc.Generator(esc.PaperSize.mm80, profile);
+      socket.add(bytes);
+      await socket.flush();
+    } finally {
+      await socket.close();
+    }
+  }
 
-    List<int> bytes = [];
+  // =========================
+  // ORDER RECEIPT
+  // =========================
+static Future<void> printReceipt({
+    required String tableName,
+    required String orderNumber,
+    required List<Map<String, dynamic>> items,
+    required double total,
+    required double subtotal,
+    required double discount,
+    required double discountPercent,
+  }) async {
+    final ticket = TicketData(
+      type: TicketType.cashier,
+      restaurantName: "برج عنكاوا",
 
-    // Header
-    bytes += generator.text(
-      'Burj Ankawa',
-      styles: const esc.PosStyles(
-        align: esc.PosAlign.center,
-        bold: true,
-        height: esc.PosTextSize.size2,
-        width: esc.PosTextSize.size2,
-      ),
+      tableNumber: tableName.replaceAll("Table ", ""),
+
+      orderNumber: orderNumber,
+
+      cashier: "Admin",
+
+      date: DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now()),
+
+      items: items.map((e) {
+        return TicketItem(
+          name: e['name'].toString(),
+          qty: (e['count'] as num).toInt(),
+          price: (e['price'] as num).toDouble(),
+        );
+      }).toList(),
+
+      total: total,
+      subtotal: subtotal,
+      discount: discount,
+      discountPercent: discountPercent,
     );
 
-    bytes += generator.hr();
+    try {
+      print("Before render");
 
-    bytes += generator.text(
-      'Time : ${DateTime.now().toString().substring(11, 16)}',
-      styles: const esc.PosStyles(align: esc.PosAlign.center),
-    );
+      final renderer = TicketRenderer();
 
-    bytes += generator.text(
-      'Order Number: ${DateTime.now().millisecondsSinceEpoch.toString().substring(8)}',
-      styles: const esc.PosStyles(align: esc.PosAlign.center),
-    );
+      final ui.Image image = await renderer.render(ticket);
 
-    bytes += generator.hr();
+      print("Bitmap generated: ${image.width} x ${image.height}");
 
-    bytes += generator.hr();
-
-    final table = tableName.replaceAll('Table ', '');
-
-    bytes += generator.text(
-      'Table : $table',
-      styles: const esc.PosStyles(align: esc.PosAlign.center, bold: true),
-    );
-
-    bytes += generator.hr();
-
-    // ITEMS
-    int index = 1;
-
-    for (final item in items) {
-      print(item);
-
-      final name = item['name'];
-      final qty = item['count'];
-
-      String category = '';
-
-      switch (item['category']) {
-        case 'Food':
-          category = 'Food';
-          break;
-
-        case 'Drinks':
-          category = 'Drinks';
-          break;
-
-        case 'Shisha':
-          category = 'Shisha';
-          break;
-
-        default:
-          category = item['category']?.toString() ?? '';
-      }
-
-      bytes += generator.text(
-        '$index- $name ×$qty    [$category]',
-        styles: const esc.PosStyles(bold: true),
+      final bitmapPrinter = BitmapPrinter(
+        ip: PrinterConfig.cashierIp,
+        port: PrinterConfig.cashierPort,
       );
 
-      index++;
+      await bitmapPrinter.printTicket(image);
+
+      return;
+    } catch (e, s) {
+      print("RENDER ERROR:");
+      print(e);
+      print(s);
+
+      rethrow;
     }
-
-    bytes += generator.hr();
-
-    bytes += generator.text(
-      'Total : ${formatIQD(total)} IQD',
-      styles: const esc.PosStyles(
-        align: esc.PosAlign.center,
-        bold: true,
-        height: esc.PosTextSize.size2,
-        width: esc.PosTextSize.size2,
-      ),
-    );
-
-    bytes += generator.hr();
-
-    bytes += generator.text(
-      'Items : ${items.length}',
-      styles: const esc.PosStyles(align: esc.PosAlign.center, bold: true),
-    );
-
-    bytes += generator.feed(2);
-
-    bytes += generator.cut();
-
-    socket.add(bytes);
-
-    await socket.flush();
-
-    await socket.close();
   }
 
   static Future<void> printKitchenOrder({
     required String tableName,
     required List<Map<String, dynamic>> items,
   }) async {
-    final kitchenItems = items
-        .where((item) => item['category'] != 'Shisha')
-        .toList();
+    final kitchenItems = items.where((item) => item['category'] != 'Shisha').toList();
 
     if (kitchenItems.isEmpty) {
       return;
     }
 
-    final socket = await Socket.connect(
-      PrinterConfig.kitchenIp,
-      PrinterConfig.kitchenPort,
-      timeout: const Duration(seconds: 5),
+    final ticket = TicketData(
+      type: TicketType.kitchen,
+      restaurantName: "برج عنكاوا",
+
+      tableNumber: tableName.replaceAll("Table ", ""),
+
+      orderNumber: null,
+
+      cashier: null,
+
+      date: DateFormat('HH:mm').format(DateTime.now()),
+
+      items: kitchenItems.map((e) {
+        return TicketItem(
+          name: e['name'].toString(),
+          qty: (e['count'] as num).toInt(),
+          price: 0, // برای آشپزخانه قیمت چاپ نمی‌شود
+        );
+      }).toList(),
+
+      total: 0,
     );
 
-    final profile = await esc.CapabilityProfile.load(name: 'XP-N160I');
+    try {
+      final renderer = TicketRenderer();
 
-    final generator = esc.Generator(esc.PaperSize.mm80, profile);
+      final ui.Image image = await renderer.render(ticket);
 
-    List<int> bytes = [];
-
-    bytes += generator.text(
-      'KITCHEN ORDER',
-      styles: const esc.PosStyles(
-        align: esc.PosAlign.center,
-        bold: true,
-        height: esc.PosTextSize.size2,
-      ),
-    );
-
-    bytes += generator.hr();
-
-    bytes += generator.text(
-      tableName,
-      styles: const esc.PosStyles(align: esc.PosAlign.center, bold: true),
-    );
-
-    bytes += generator.hr();
-
-    int index = 1;
-
-    for (final item in kitchenItems) {
-      String category = item['category']?.toString() ?? '';
-
-      bytes += generator.text(
-        '$index- ${item['name']}  x${item['count']}   [$category]',
-        styles: const esc.PosStyles(bold: true),
+      final bitmapPrinter = BitmapPrinter(
+        ip: PrinterConfig.kitchenIp,
+        port: PrinterConfig.kitchenPort,
       );
 
-      index++;
+      await bitmapPrinter.printTicket(image);
+    } catch (e, s) {
+      print("KITCHEN PRINT ERROR:");
+      print(e);
+      print(s);
+
+      rethrow;
     }
-
-    bytes += generator.feed(3);
-    bytes += generator.cut();
-
-    socket.add(bytes);
-
-    await socket.flush();
-
-    await socket.close();
   }
   // =========================
   // HOOKAH ORDER
@@ -249,63 +223,102 @@ class PrinterService {
     required String tableName,
     required List<Map<String, dynamic>> items,
   }) async {
-    final shishaItems = items
-        .where((item) => item['category'] == 'Shisha')
-        .toList();
+    final shishaItems = items.where((item) => item['category'] == 'Shisha').toList();
 
     if (shishaItems.isEmpty) {
       return;
     }
 
-    final socket = await Socket.connect(
-      PrinterConfig.hookahIp,
-      PrinterConfig.hookahPort,
-      timeout: const Duration(seconds: 5),
+    final ticket = TicketData(
+      type: TicketType.hookah,
+      restaurantName: "برج عنكاوا",
+
+      tableNumber: tableName.replaceAll("Table ", ""),
+
+      orderNumber: null,
+
+      cashier: null,
+
+      date: DateFormat('HH:mm').format(DateTime.now()),
+
+      items: shishaItems.map((e) {
+        return TicketItem(name: e['name'].toString(), qty: (e['count'] as num).toInt(), price: 0);
+      }).toList(),
+
+      total: 0,
     );
 
-    final profile = await esc.CapabilityProfile.load(name: 'XP-N160I');
+    try {
+      final renderer = TicketRenderer();
 
-    final generator = esc.Generator(esc.PaperSize.mm80, profile);
+      final ui.Image image = await renderer.render(ticket);
 
-    List<int> bytes = [];
-
-    bytes += generator.text(
-      'HOOKAH ORDER',
-      styles: const esc.PosStyles(
-        align: esc.PosAlign.center,
-        bold: true,
-        height: esc.PosTextSize.size2,
-      ),
-    );
-
-    bytes += generator.hr();
-
-    bytes += generator.text(
-      tableName,
-      styles: const esc.PosStyles(align: esc.PosAlign.center, bold: true),
-    );
-
-    bytes += generator.hr();
-
-    int index = 1;
-
-    for (final item in shishaItems) {
-      bytes += generator.text(
-        '$index- ${item['name']}  x${item['count']}',
-        styles: const esc.PosStyles(bold: true),
+      final bitmapPrinter = BitmapPrinter(
+        ip: PrinterConfig.hookahIp,
+        port: PrinterConfig.hookahPort,
       );
 
-      index++;
+      await bitmapPrinter.printTicket(image);
+    } catch (e, s) {
+      print("HOOKAH PRINT ERROR:");
+      print(e);
+      print(s);
+
+      rethrow;
     }
+  }
 
-    bytes += generator.feed(3);
+  static Future<void> printReport({
+    required String period,
+    required double sales,
+    required double expenses,
+    required double purchases,
+    required double supplierDebt,
+    required double grossProfit,
+    required double netProfit,
+    String? printerIp,
+    int? printerPort,
+  }) async {
+    final ticket = TicketData(
+      type: TicketType.report,
 
-    bytes += generator.cut();
+      restaurantName: "برج عنكاوا",
 
-    socket.add(bytes);
+      tableNumber: null,
+      orderNumber: null,
+      cashier: null,
 
-    await socket.flush();
+      date: DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now()),
 
-    await socket.close();
+      items: [
+        TicketItem(name: "المبیعات", qty: 1, price: sales),
+        TicketItem(name: "المصاريف", qty: 1, price: expenses),
+        TicketItem(name: "المشتريات", qty: 1, price: purchases),
+        TicketItem(name: "ديون الموردين", qty: 1, price: supplierDebt),
+        TicketItem(name: "الربح الإجمالي", qty: 1, price: grossProfit),
+        TicketItem(name: "الربح الصافي", qty: 1, price: netProfit),
+      ],
+
+      total: netProfit,
+    );
+
+    try {
+      final renderer = TicketRenderer();
+
+      final ui.Image image = await renderer.render(ticket);
+
+      final bitmapPrinter = BitmapPrinter(
+        ip: printerIp ?? PrinterConfig.cashierIp,
+        port: printerPort ?? PrinterConfig.cashierPort,
+      );
+
+      await bitmapPrinter.printTicket(image);
+    } catch (e, s) {
+      print("REPORT PRINT ERROR:");
+      print(e);
+      print(s);
+
+      rethrow;
+    }
   }
 }

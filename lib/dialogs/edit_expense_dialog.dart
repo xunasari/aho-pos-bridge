@@ -102,6 +102,7 @@ class _EditExpenseDialogState extends State<EditExpenseDialog> {
             ExpenseStorage.updateExpense(
               widget.index,
               Expense(
+                id: widget.expense.id,
                 description: descriptionController.text,
                 amount: double.tryParse(amountController.text) ?? 0,
                 date: widget.expense.date,

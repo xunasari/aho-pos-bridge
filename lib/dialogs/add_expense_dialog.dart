@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/expense_category.dart';
-import '../services/supabase_service.dart';
+import '../services/local_expense_service.dart';
 
 class AddExpenseDialog extends StatefulWidget {
   const AddExpenseDialog({super.key});
@@ -31,14 +31,12 @@ class _AddExpenseDialogState extends State<AddExpenseDialog> {
 
   Future<void> loadCategories() async {
     try {
-      final data = await SupabaseService.client
-          .from('expense_categories')
-          .select('name')
-          .order('name');
+      final data = await LocalExpenseService.loadExpenses();
 
-      categories = List<Map<String, dynamic>>.from(data)
+      categories = data.categories
           .map(
             (e) => ExpenseCategory(
+              id: e['id']?.toString(),
               name: e['name'],
             ),
           )
@@ -139,33 +137,22 @@ class _AddExpenseDialogState extends State<AddExpenseDialog> {
 
             if (selectedCategory == null) return;
 
-            final categoryData = await SupabaseService.client
-                .from('expense_categories')
-                .select('id')
-                .eq('name', selectedCategory!.name)
-                .limit(1);
+            try {
+              await LocalExpenseService.addExpense(
+                categoryId: selectedCategory!.id ?? '',
+                description: descriptionController.text.trim(),
+                amount: double.tryParse(amountController.text.trim()) ?? 0,
+                expenseDate: DateTime.now().toIso8601String(),
+              );
 
-            final categoryList =
-                List<Map<String, dynamic>>.from(categoryData);
-
-            if (categoryList.isEmpty) return;
-
-            await SupabaseService.client
-                .from('expenses')
-                .insert({
-              'restaurant_id':
-                  'e0a047ae-d547-43e4-a93a-b0274b96916e',
-              'category_id': categoryList.first['id'],
-              'description': descriptionController.text.trim(),
-              'amount':
-                  double.tryParse(amountController.text.trim()) ?? 0,
-              'expense_date':
-                  DateTime.now().toIso8601String(),
-            });
-
-            if (!mounted) return;
-
-            Navigator.pop(context, true);
+              if (!mounted) return;
+              Navigator.pop(context, true);
+            } catch (error) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Could not save expense: $error')),
+              );
+            }
           },
           child: const Text("Save"),
         ),

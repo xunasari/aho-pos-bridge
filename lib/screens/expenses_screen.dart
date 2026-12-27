@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 
-import '../models/expense_category.dart';
-import '../dialogs/add_expense_dialog.dart';
-import '../services/supabase_service.dart';
 import '../dialogs/add_category_dialog.dart';
+import '../dialogs/add_expense_dialog.dart';
 import '../models/expense.dart';
+import '../models/expense_category.dart';
+import '../services/local_expense_service.dart';
 
 class ExpensesScreen extends StatefulWidget {
   const ExpensesScreen({super.key});
@@ -12,116 +12,99 @@ class ExpensesScreen extends StatefulWidget {
   @override
   State<ExpensesScreen> createState() => _ExpensesScreenState();
 }
+
 class _ExpensesScreenState extends State<ExpensesScreen> {
-
   String formatIQD(num amount) {
-  return amount.toStringAsFixed(0).replaceAllMapped(
-    RegExp(r'\B(?=(\d{3})+(?!\d))'),
-    (match) => ',',
-  );
-}
+    return amount
+        .toStringAsFixed(0)
+        .replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (match) => ',');
+  }
 
-List<ExpenseCategory> categories = [];
-List<Expense> expenses = [];
+  List<ExpenseCategory> categories = [];
+  List<Expense> expenses = [];
 
-double totalToday = 0;
-double totalMonth = 0;
-DateTime selectedDate = DateTime.now();
-bool loading = true;
+  double totalToday = 0;
+  double totalMonth = 0;
+  DateTime selectedDate = DateTime.now();
+  bool loading = true;
   Map<String, bool> expandedCategories = {};
-  
+
   @override
-void initState() {
-  super.initState();
-  loadCategories();
-  loadExpenses();
-}
+  void initState() {
+    super.initState();
+    loadCategories();
+    loadExpenses();
+  }
 
   Future<void> loadExpenses() async {
-  try {
-    final categoryData = await SupabaseService.client
-        .from('expense_categories')
-        .select('id,name');
+    try {
+      final data = await LocalExpenseService.loadExpenses();
 
-    final categoriesMap = <String, ExpenseCategory>{};
+      final categoriesMap = <String, ExpenseCategory>{};
 
-    categories.clear();
+      categories.clear();
 
-    for (final row in List<Map<String, dynamic>>.from(categoryData)) {
-      final category = ExpenseCategory(
-        name: row['name'],
-      );
+      for (final row in data.categories) {
+        final category = ExpenseCategory(id: row['id']?.toString(), name: row['name']);
 
-      categories.add(category);
-      categoriesMap[row['id']] = category;
-    }
-
-    final expenseData = await SupabaseService.client
-        .from('expenses')
-        .select('category_id,description,amount,expense_date');
-
-    expenses.clear();
-
-    totalToday = 0;
-    totalMonth = 0;
-
-    final now = DateTime.now();
-
-    for (final row in List<Map<String, dynamic>>.from(expenseData)) {
-      final date = DateTime.parse(row['expense_date']);
-
-      final category = categoriesMap[row['category_id']];
-
-      if (category == null) continue;
-
-      final expense = Expense(
-        description: row['description'] ?? "",
-        amount: (row['amount'] as num).toDouble(),
-        date: date,
-        category: category,
-      );
-
-      expenses.add(expense);
-
-      if (date.year == now.year &&
-          date.month == now.month &&
-          date.day == now.day) {
-        totalToday += expense.amount;
+        categories.add(category);
+        categoriesMap[row['id'].toString()] = category;
       }
 
-      if (date.year == now.year &&
-          date.month == now.month) {
-        totalMonth += expense.amount;
+      expenses.clear();
+
+      totalToday = 0;
+      totalMonth = 0;
+
+      final now = DateTime.now();
+
+      for (final row in data.expenses) {
+        final date = DateTime.parse(row['expense_date']).toLocal();
+
+        debugPrint("Expense category id = ${row['category_id']}");
+        debugPrint("Categories = ${categoriesMap.keys}");
+
+        final category = categoriesMap[row['category_id']?.toString()];
+
+        if (category == null) continue;
+
+        final expense = Expense(
+          id: row['id'],
+          description: row['description'] ?? "",
+          amount: (row['amount'] as num).toDouble(),
+          date: date,
+          category: category,
+        );
+
+        expenses.add(expense);
+
+        if (date.year == now.year && date.month == now.month && date.day == now.day) {
+          totalToday += expense.amount;
+        }
+
+        if (date.year == now.year && date.month == now.month) {
+          totalMonth += expense.amount;
+        }
       }
+    } catch (e) {
+      debugPrint(e.toString());
     }
-  } catch (e) {
-    debugPrint(e.toString());
-  }
-
-  if (mounted) {
-    setState(() {
-      loading = false;
-    });
-  }
-}
-
-  Future<void> loadCategories() async {
-    final data = await SupabaseService.client
-        .from('expense_categories')
-        .select('name')
-        .order('name');
-
-    categories = List<Map<String, dynamic>>.from(
-      data,
-    ).map((e) => ExpenseCategory(name: e['name'])).toList();
 
     if (mounted) {
-      setState(() {});
+      setState(() {
+        loading = false;
+      });
     }
+  }
+
+  Future<void> loadCategories() async {
+    await loadExpenses();
   }
 
   @override
   Widget build(BuildContext context) {
+    debugPrint("Total expenses: ${expenses.length}");
+    debugPrint("Selected Date: $selectedDate");
     double totalToday = 0;
     double totalMonth = 0;
 
@@ -160,10 +143,7 @@ void initState() {
           FloatingActionButton.extended(
             heroTag: "فئة",
             onPressed: () async {
-              await showDialog(
-                context: context,
-                builder: (_) => const AddCategoryDialog(),
-              );
+              await showDialog(context: context, builder: (_) => const AddCategoryDialog());
 
               setState(() {});
             },
@@ -173,21 +153,21 @@ void initState() {
 
           const SizedBox(height: 10),
 
-  FloatingActionButton.extended(
-  heroTag: "مصروفات",
-  onPressed: () async {
-    final result = await showDialog(
-      context: context,
-      builder: (_) => const AddExpenseDialog(),
-    );
+          FloatingActionButton.extended(
+            heroTag: "مصروفات",
+            onPressed: () async {
+              final result = await showDialog(
+                context: context,
+                builder: (_) => const AddExpenseDialog(),
+              );
 
-    if (result == true) {
-      await loadExpenses();
-    }
-  },
-  icon: const Icon(Icons.add),
-  label: const Text("مصروفات"),
-),
+              if (result == true) {
+                await loadExpenses();
+              }
+            },
+            icon: const Icon(Icons.add),
+            label: const Text("مصروفات"),
+          ),
         ],
       ),
 
@@ -198,7 +178,7 @@ void initState() {
             child: ListTile(
               leading: const Icon(Icons.today),
               title: const Text("مصاريف اليوم"),
-             trailing: Text("${formatIQD(totalToday)} IQD"),
+              trailing: Text("${formatIQD(totalToday)} IQD"),
             ),
           ),
 
@@ -209,9 +189,7 @@ void initState() {
 
               title: const Text("التاريخ المحدد"),
 
-              subtitle: Text(
-                "${selectedDate.day}/${selectedDate.month}/${selectedDate.year}",
-              ),
+              subtitle: Text("${selectedDate.day}/${selectedDate.month}/${selectedDate.year}"),
 
               trailing: const Icon(Icons.arrow_drop_down),
 
@@ -237,7 +215,7 @@ void initState() {
             child: ListTile(
               leading: const Icon(Icons.calendar_month),
               title: const Text("هذا الشهر"),
-              trailing: Text("${formatIQD(totalToday)} IQD"),
+              trailing: Text("${formatIQD(totalMonth)} IQD"),
             ),
           ),
 
@@ -261,10 +239,7 @@ void initState() {
                     return const SizedBox.shrink();
                   }
                   return Card(
-                    margin: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
+                    margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                     child: ExpansionTile(
                       initiallyExpanded: true,
 
@@ -273,10 +248,7 @@ void initState() {
                         children: [
                           Text(
                             category.name,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 18,
-                            ),
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
                           ),
                           Text(
                             "${formatIQD(categoryTotal(category.name))} IQD",
@@ -290,9 +262,7 @@ void initState() {
 
                       children: categoryExpenses.map((expense) {
                         return ListTile(
-                          leading: const CircleAvatar(
-                            child: Icon(Icons.payments),
-                          ),
+                          leading: const CircleAvatar(child: Icon(Icons.payments)),
 
                           title: Text(expense.description),
 
@@ -301,16 +271,11 @@ void initState() {
                             children: [
                               Text(
                                 "${formatIQD(expense.amount)} IQD",
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
+                                style: const TextStyle(fontWeight: FontWeight.bold),
                               ),
 
                               IconButton(
-                                icon: const Icon(
-                                  Icons.delete,
-                                  color: Colors.red,
-                                ),
+                                icon: const Icon(Icons.delete, color: Colors.red),
 
                                 onPressed: () {
                                   showDialog(
@@ -319,9 +284,7 @@ void initState() {
                                       return AlertDialog(
                                         title: const Text("حذف المصروفات"),
 
-                                        content: Text(
-                                          "حذف ${expense.description} ?",
-                                        ),
+                                        content: Text("حذف ${expense.description} ?"),
 
                                         actions: [
                                           TextButton(
@@ -332,12 +295,18 @@ void initState() {
                                           ),
 
                                           ElevatedButton(
-                                            onPressed: () {
-                                              setState(() {
-                                                expenses.remove(expense);
-                                              });
-
-                                              Navigator.pop(context);
+                                            onPressed: () async {
+                                              try {
+                                                await LocalExpenseService.deleteExpense(expense.id);
+                                                if (!context.mounted) return;
+                                                Navigator.pop(context);
+                                                await loadExpenses();
+                                              } catch (error) {
+                                                if (!context.mounted) return;
+                                                ScaffoldMessenger.of(context).showSnackBar(
+                                                  SnackBar(content: Text('Could not delete expense: $error')),
+                                                );
+                                              }
                                             },
                                             child: const Text("حذف"),
                                           ),

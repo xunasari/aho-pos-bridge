@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+
 import '../models/current_user.dart';
+import '../models/user_role.dart';
+import '../services/local_auth_service.dart';
+import '../widgets/responsive_content.dart';
 //import '../models/user_account.dart';
 import 'dashboard_screen.dart';
-import '../services/supabase_service.dart';
-import '../models/user_role.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -17,33 +19,51 @@ class _LoginScreenState extends State<LoginScreen> {
   final passwordController = TextEditingController();
 
   Future<void> login() async {
-    print("Username: ${usernameController.text}");
-    print("Password: ${passwordController.text}");
-    final result = await SupabaseService.client
-        .from('users')
-        .select()
-        .eq('username', usernameController.text.trim())
-        .eq('password', passwordController.text.trim())
-        .maybeSingle();
+    final result = await LocalAuthService.login(
+      username: usernameController.text,
+      password: passwordController.text,
+    );
 
-    print(result);
+    if (!mounted) return;
 
-    if (result == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Wrong username or password")),
+    if (!result.isSuccess) {
+      final isInvalidCredentials =
+          result.failure == LocalAuthFailure.invalidCredentials;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(
+        SnackBar(
+          content: Text(
+            isInvalidCredentials
+                ? 'Wrong username or password'
+                : 'Cannot reach the restaurant server. Check Wi-Fi/server connection.',
+          ),
+        ),
       );
       return;
     }
 
-    CurrentUser.username = result['username'];
-    CurrentUser.role = UserRole.values.firstWhere(
-  (e) => e.name.toLowerCase() == result['role'].toString().toLowerCase(),
-);
+    UserRole? role;
 
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const DashboardScreen()),
-    );
+    for (final candidate in UserRole.values) {
+      if (candidate.name.toLowerCase() == result.role!.toLowerCase()) {
+        role = candidate;
+        break;
+      }
+    }
+
+    if (role == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Login error. Please contact the manager.')),
+      );
+      return;
+    }
+
+    CurrentUser.username = result.username!;
+    CurrentUser.role = role;
+
+    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const DashboardScreen()));
   }
 
   @override
@@ -52,17 +72,28 @@ class _LoginScreenState extends State<LoginScreen> {
       backgroundColor: Colors.orange.shade50,
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(25),
-          child: Column(
+          child: ResponsiveContent(
+            maxWidth: 480,
+            padding: const EdgeInsets.all(24),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.all(28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.restaurant, size: 100, color: Colors.orange),
+              CircleAvatar(
+                radius: 46,
+                backgroundColor: Colors.orange.shade50,
+                child: const Icon(Icons.restaurant, size: 50, color: Colors.orange),
+              ),
 
               const SizedBox(height: 15),
 
-              const Text(
-                "مدير مطعم",
-                style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
-              ),
+              const Text("مدير مطعم", style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold)),
+
+              const SizedBox(height: 4),
+
+              const Text("تسجيل الدخول إلى نظام نقاط البيع", style: TextStyle(color: Colors.grey)),
 
               const SizedBox(height: 40),
 
@@ -89,6 +120,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
               SizedBox(
                 width: double.infinity,
+                height: 52,
                 child: ElevatedButton(
                   onPressed: () async {
                     await login();
@@ -97,6 +129,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
